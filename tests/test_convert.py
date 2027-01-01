@@ -3,7 +3,9 @@ from pathlib import Path
 
 from lumipod2ns.convert import (
     bolus_treatments,
+    devicestatus_doc,
     integrated_bolus_treatments,
+    other_treatments,
     sgv_entries,
     tbr_treatments,
 )
@@ -607,3 +609,210 @@ def test_tbr_pump_pair_kept_when_112_outside_window():
 
 def test_tbr_empty_input():
     assert tbr_treatments([], []) == []
+
+
+def test_other_treatments_carbs_259():
+    events = [
+        {
+            "event": 259,
+            "eventTime": "2027-01-01 10:05:00",
+            "eventTimeZone": "Europe/Moscow",
+            "autoIncrementColumn": 4001,
+            "carbohydrate": 18.0,
+        }
+    ]
+    assert other_treatments(events) == [
+        {
+            "eventType": "Carb Correction",
+            "carbs": 18.0,
+            "date": 1798787100000,
+            "enteredBy": "lumipod-ns-bridge",
+            "identifier": "lumipod-ev-4001",
+        }
+    ]
+
+
+def test_other_treatments_manual_bg_108():
+    events = [
+        {
+            "event": 108,
+            "eventTime": "2027-01-01 10:10:00",
+            "eventTimeZone": "Europe/Moscow",
+            "autoIncrementColumn": 4002,
+            "bloodGlucose": 126.0,
+        }
+    ]
+    assert other_treatments(events) == [
+        {
+            "eventType": "BG Check",
+            "glucose": 126.0,
+            "units": "mg/dl",
+            "date": 1798787400000,
+            "enteredBy": "lumipod-ns-bridge",
+            "identifier": "lumipod-ev-4002",
+        }
+    ]
+
+
+def test_other_treatments_mixed_sorted_and_ignores_other_events():
+    events = [
+        {
+            "event": 108,
+            "eventTime": "2027-01-01 10:10:00",
+            "eventTimeZone": "Europe/Moscow",
+            "autoIncrementColumn": 4002,
+            "bloodGlucose": 126.0,
+        },
+        {
+            "event": 513,
+            "eventTime": "2027-01-01 09:00:00",
+            "eventTimeZone": "Europe/Moscow",
+            "autoIncrementColumn": 4003,
+            "totalBolusOrBasalId": 1.0,
+        },
+        {
+            "event": 259,
+            "eventTime": "2027-01-01 10:05:00",
+            "eventTimeZone": "Europe/Moscow",
+            "autoIncrementColumn": 4001,
+            "carbohydrate": 18.0,
+        },
+    ]
+    treatments = other_treatments(events)
+    assert [t["identifier"] for t in treatments] == [
+        "lumipod-ev-4001",
+        "lumipod-ev-4002",
+    ]
+
+
+def test_other_treatments_empty_input():
+    assert other_treatments([]) == []
+
+
+def _devicestatus_record(
+    pump_id,
+    record_time,
+    *,
+    capacity=80,
+    insulin=120.5,
+    basal_rate=160.0,
+    bolus_rate=0.0,
+    auto_model=1,
+    event=0,
+):
+    return {
+        "pumpRecordId": pump_id,
+        "recordTime": record_time,
+        "recordTimeZone": "Europe/Moscow",
+        "dstOffset": 0,
+        "remainingCapacity": capacity,
+        "remainingInsulin": insulin,
+        "basalRate": basal_rate,
+        "bolusRate": bolus_rate,
+        "autoModel": auto_model,
+        "event": event,
+    }
+
+
+def test_devicestatus_uses_newer_record():
+    records = [
+        _devicestatus_record(
+            "pump-rec-later",
+            "2027-01-01 10:00:20",
+            capacity=50,
+            insulin=40.0,
+            basal_rate=80.0,
+            bolus_rate=16.0,
+            auto_model=0,
+            event=0,
+        ),
+        _devicestatus_record(
+            "pump-rec-earlier",
+            "2027-01-01 10:00:00",
+            capacity=80,
+            insulin=120.5,
+            basal_rate=240.0,
+            bolus_rate=0.0,
+            auto_model=1,
+            event=0,
+        ),
+    ]
+    doc = devicestatus_doc(records)
+    assert doc == {
+        "device": "Lumipod",
+        "created_at": "2027-01-01T07:00:20.000Z",
+        "utcOffset": 0,
+        "pump": {
+            "battery": 50,
+            "reservoir": 40.0,
+            "clock": 1798786820000,
+        },
+        "lumipod": {
+            "basalRate": 0.5,
+            "bolusRate": 0.1,
+            "autoMode": False,
+            "suspended": False,
+        },
+    }
+
+
+def test_devicestatus_picks_newer_regardless_of_order():
+    records = [
+        _devicestatus_record(
+            "pump-rec-new",
+            "2027-01-01 10:00:00",
+            capacity=80,
+            insulin=120.5,
+            basal_rate=160.0,
+            bolus_rate=160.0,
+            auto_model=1,
+            event=0,
+        ),
+        _devicestatus_record(
+            "pump-rec-old",
+            "2027-01-01 09:50:00",
+            capacity=50,
+            insulin=40.0,
+            basal_rate=80.0,
+            bolus_rate=0.0,
+            auto_model=0,
+            event=0,
+        ),
+    ]
+    doc = devicestatus_doc(records)
+    assert doc["pump"]["battery"] == 80
+    assert doc["pump"]["reservoir"] == 120.5
+    assert doc["pump"]["clock"] == 1798786800000
+    assert doc["created_at"] == "2027-01-01T07:00:00.000Z"
+    assert doc["lumipod"] == {
+        "basalRate": 1.0,
+        "bolusRate": 1.0,
+        "autoMode": True,
+        "suspended": False,
+    }
+
+
+def test_devicestatus_suspended_when_head_event_is_263424():
+    records = [
+        _devicestatus_record(
+            "pump-rec-suspended",
+            "2027-01-01 10:00:00",
+            event=263424,
+        )
+    ]
+    assert devicestatus_doc(records)["lumipod"]["suspended"] is True
+
+
+def test_devicestatus_suspended_when_head_event_is_265216():
+    records = [
+        _devicestatus_record(
+            "pump-rec-suspended-2",
+            "2027-01-01 10:00:00",
+            event=265216,
+        )
+    ]
+    assert devicestatus_doc(records)["lumipod"]["suspended"] is True
+
+
+def test_devicestatus_empty_input_returns_none():
+    assert devicestatus_doc([]) is None

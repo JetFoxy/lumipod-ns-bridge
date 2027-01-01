@@ -289,3 +289,61 @@ def integrated_bolus_treatments(
         )
     treatments.sort(key=lambda treatment: treatment["date"])
     return treatments
+
+
+_CARBS_EVENT = 259
+_BG_CHECK_EVENT = 108
+
+
+def other_treatments(events: list[dict]) -> list[dict]:
+    treatments: list[dict] = []
+    for event in events:
+        code = event.get("event")
+        if code == _CARBS_EVENT:
+            treatment = {
+                "eventType": "Carb Correction",
+                "carbs": float(event.get("carbohydrate") or 0),
+            }
+        elif code == _BG_CHECK_EVENT:
+            treatment = {
+                "eventType": "BG Check",
+                "glucose": float(event.get("bloodGlucose") or 0),
+                "units": "mg/dl",
+            }
+        else:
+            continue
+        treatment["date"] = _event_time_ms(event)
+        treatment["enteredBy"] = "lumipod-ns-bridge"
+        treatment["identifier"] = f"lumipod-ev-{event['autoIncrementColumn']}"
+        treatments.append(treatment)
+    treatments.sort(key=lambda treatment: treatment["date"])
+    return treatments
+
+
+_SUSPEND_EVENTS = (263424, 265216)
+
+
+def devicestatus_doc(pump_records: list[dict]) -> dict | None:
+    if not pump_records:
+        return None
+    head_time, head = max(
+        ((_pump_time_ms(record), record) for record in pump_records),
+        key=lambda item: item[0],
+    )
+    suspended = (int(head.get("event") or 0) & 0xFFFF00) in _SUSPEND_EVENTS
+    return {
+        "device": "Lumipod",
+        "created_at": _iso_z(head_time),
+        "utcOffset": 0,
+        "pump": {
+            "battery": head.get("remainingCapacity"),
+            "reservoir": head.get("remainingInsulin"),
+            "clock": head_time,
+        },
+        "lumipod": {
+            "basalRate": round(float(head.get("basalRate") or 0) / 160.0, 3),
+            "bolusRate": round(float(head.get("bolusRate") or 0) / 160.0, 3),
+            "autoMode": head.get("autoModel") == 1,
+            "suspended": suspended,
+        },
+    }
