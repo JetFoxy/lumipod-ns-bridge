@@ -7,7 +7,7 @@ A private, standalone service that pulls glucose readings, pump delivery history
 Requires Python 3.11 or newer.
 
 ```sh
-cd /opt/lumipod-ns-bridge
+cd /path/to/lumipod-ns-bridge
 python3 -m venv .venv
 .venv/bin/pip install --upgrade pip
 .venv/bin/pip install -e ".[dev]"
@@ -61,12 +61,21 @@ LUMIPOD2NS_LUMIPOD_USERNAME='<account>' \
 LUMIPOD2NS_LUMIPOD_PASSWORD='<password>' \
 LUMIPOD2NS_NS_URL='https://<your-nightscout>' \
 LUMIPOD2NS_NS_SECRET='<api-secret>' \
-.venv/bin/python -m lumipod2ns.main --config config.toml
+.venv/bin/python -m lumipod2ns.main
 ```
 
 ## systemd
 
-Install the service tree at `/opt/lumipod-ns-bridge`, create the venv there as in the quickstart, write `/opt/lumipod-ns-bridge/config.toml`, then:
+Install the service tree at `/opt/lumipod-ns-bridge`, create the venv there as in the quickstart, write `/opt/lumipod-ns-bridge/config.toml` with an absolute writable state path:
+
+```toml
+[lumipod2ns]
+state_path = "/var/lib/lumipod-ns-bridge/state.json"
+```
+
+The unit's `StateDirectory=lumipod-ns-bridge` creates and owns `/var/lib/lumipod-ns-bridge` for `User=lumipod`. If you prefer to keep state inside the install tree instead, use the default `state_path = "state.json"` and run `sudo chown -R lumipod:lumipod /opt/lumipod-ns-bridge` once.
+
+Then:
 
 ```sh
 sudo cp lumipod-ns-bridge.service /etc/systemd/system/
@@ -102,7 +111,7 @@ docker run -d --name lumipod-ns-bridge --restart unless-stopped \
   lumipod-ns-bridge python -m lumipod2ns.main --config /config/config.toml
 ```
 
-The image is based on `python:3.12-slim`, installs `requests` and `pycryptodome`, copies `src/` and `pyproject.toml`, sets `TZ=Europe/Moscow`, and starts the daemon by default. Keep `/data` (or whatever directory holds `state_path`) on a persistent volume so seen-state survives restarts.
+The image is based on `python:3.12-slim`, installs the `tzdata` zone database plus `requests` and `pycryptodome`, copies `src/` and `pyproject.toml`, sets `TZ=Europe/Moscow` (resolvable thanks to `tzdata`), and starts the daemon by default. Keep `/data` (or whatever directory holds `state_path`) on a persistent volume so seen-state survives restarts.
 
 ## Troubleshooting
 

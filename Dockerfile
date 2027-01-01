@@ -5,6 +5,9 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     TZ=Europe/Moscow \
     PYTHONPATH=/app/src
 
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends tzdata \
+    && rm -rf /var/lib/apt/lists/*
 RUN pip install --no-cache-dir requests pycryptodome
 
 WORKDIR /app

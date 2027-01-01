@@ -8,6 +8,7 @@ Type=simple
 User=lumipod
 Group=lumipod
 WorkingDirectory=/opt/lumipod-ns-bridge
+StateDirectory=lumipod-ns-bridge
 Environment=TZ=Europe/Moscow
 ExecStart=/opt/lumipod-ns-bridge/.venv/bin/python -m lumipod2ns.main --config /opt/lumipod-ns-bridge/config.toml
 Restart=on-failure
