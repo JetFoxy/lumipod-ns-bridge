@@ -185,6 +185,60 @@ def test_dry_run_prints_json_lines_and_leaves_ns_untouched(
     assert not (tmp_path / "state.json").exists()
 
 
+def _set_env_only(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("LUMIPOD2NS_LUMIPOD_USERNAME", "lumipod-user")
+    monkeypatch.setenv("LUMIPOD2NS_LUMIPOD_PASSWORD", "placeholder-password")
+    monkeypatch.setenv("LUMIPOD2NS_NS_URL", NS_URL)
+    monkeypatch.setenv("LUMIPOD2NS_NS_SECRET", "test-secret")
+    monkeypatch.setenv("LUMIPOD2NS_STATE_PATH", str(tmp_path / "state.json"))
+
+
+def test_once_env_only_without_config_file_in_cwd(tmp_path, monkeypatch):
+    assert not (tmp_path / "config.toml").exists()
+    _set_env_only(monkeypatch, tmp_path)
+    vendor = FakeTransport(vendor_responses())
+    ns = FakeTransport(
+        [
+            (200, {}, b'{"status":"ok"}'),
+            (200, {}, b"[]"),
+            (200, {}, b"{}"),
+            (200, {}, b"{}"),
+            (200, {}, b"{}"),
+        ]
+    )
+    install_clients(monkeypatch, vendor, ns)
+
+    rc = main_module.main(["--once"])
+
+    assert rc == 0
+    assert len(vendor.requests) == 2
+    assert [request["url"] for request in ns.requests] == [
+        NS_URL + "/api/v1/status.json",
+        RECONCILE_URL,
+        ENTRY_URL,
+        TREATMENTS_URL,
+        DEVICESTATUS_URL,
+    ]
+    assert (tmp_path / "state.json").exists()
+
+
+def test_explicit_missing_config_path_still_errors(tmp_path, monkeypatch, caplog):
+    assert not (tmp_path / "config.toml").exists()
+    _set_env_only(monkeypatch, tmp_path)
+    vendor = FakeTransport([])
+    ns = FakeTransport([])
+    install_clients(monkeypatch, vendor, ns)
+
+    with caplog.at_level(logging.ERROR, logger="lumipod2ns.main"):
+        rc = main_module.main(["--config", str(tmp_path / "missing.toml"), "--once"])
+
+    assert rc == 1
+    assert vendor.requests == []
+    assert ns.requests == []
+    assert any("missing.toml" in record.getMessage() for record in caplog.records)
+
+
 def test_forbidden_vendor_write_endpoints_never_appear_in_source():
     source_dir = Path(__file__).parents[1] / "src" / "lumipod2ns"
     files = sorted(source_dir.glob("*.py"))

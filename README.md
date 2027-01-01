@@ -41,7 +41,7 @@ Tests (dev dependency `pytest`):
 
 ## Configuration
 
-Config is read from the `[lumipod2ns]` TOML table (default file `config.toml`, override with `--config PATH`). Every field can also be set through an environment variable with the `LUMIPOD2NS_` prefix and upper-case name, which takes precedence over the TOML value (for example `LUMIPOD2NS_LUMIPOD_PASSWORD`). `lumipod_password` is required.
+Config is read from the `[lumipod2ns]` TOML table: `./config.toml` is used automatically when it exists, `--config PATH` forces an explicit file (missing file is an error), and with no `config.toml` present the service runs from environment variables alone. Every field can also be set through an environment variable with the `LUMIPOD2NS_` prefix and upper-case name, which takes precedence over the TOML value (for example `LUMIPOD2NS_LUMIPOD_PASSWORD`). `lumipod_password` is required.
 
 | Field | Type | Default | Description |
 | --- | --- | --- | --- |
@@ -106,6 +106,7 @@ Or mount a config file read-only and pass `--config`:
 ```sh
 docker run -d --name lumipod-ns-bridge --restart unless-stopped \
   -e TZ=Europe/Moscow \
+  -e LUMIPOD2NS_STATE_PATH=/data/state.json \
   -v "$PWD/config.toml:/config/config.toml:ro" \
   -v "$PWD/data:/data" \
   lumipod-ns-bridge python -m lumipod2ns.main --config /config/config.toml

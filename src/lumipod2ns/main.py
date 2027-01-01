@@ -6,7 +6,7 @@ import logging
 import time
 from typing import Protocol
 
-from lumipod2ns.config import DEFAULT_CONFIG_FILE, Config, load_config
+from lumipod2ns.config import Config, load_config
 from lumipod2ns.convert import (
     bolus_treatments,
     devicestatus_doc,
@@ -264,8 +264,8 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument(
         "--config",
-        default=DEFAULT_CONFIG_FILE,
-        help="path to TOML config file (default: config.toml)",
+        default=None,
+        help="path to TOML config file (default: ./config.toml if it exists, else env only)",
     )
     parser.add_argument(
         "--once",
@@ -288,7 +288,9 @@ def main(argv: list[str] | None = None) -> int:
     try:
         cfg = load_config(args.config)
     except (OSError, ValueError) as exc:
-        logger.error("failed to load config %s: %s", args.config, exc)
+        logger.error(
+            "failed to load config %s: %s", args.config or "config.toml", exc
+        )
         return 1
 
     state = BridgeState.load(cfg.state_path)
