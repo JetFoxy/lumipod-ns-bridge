@@ -1,0 +1,324 @@
+import json
+from datetime import datetime, timezone
+from pathlib import Path
+
+import pytest
+
+from lumipod2ns.config import Config
+from lumipod2ns.convert import devicestatus_doc
+from lumipod2ns.main import poll_once
+from lumipod2ns.state import BridgeState
+
+FIXTURES = Path(__file__).parent / "fixtures"
+DAY_MS = 86_400_000
+NOW_MS = int(datetime(2027, 1, 2, tzinfo=timezone.utc).timestamp() * 1000)
+
+EXPECTED_FRONT_IDS = {
+    "f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f1",
+    "f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f2",
+    "f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f3",
+    "f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f7",
+}
+EXPECTED_TREATMENT_IDS = {
+    "lumipod-ev-1001",
+    "lumipod-ev-1002",
+    "lumipod-ev-1003",
+    "lumipod-bolus-pump-rec-0200",
+}
+
+
+def load_fixture(name):
+    return json.loads((FIXTURES / name).read_text())
+
+
+def fixture_data():
+    return {
+        "cgmRecords": load_fixture("cgm_records.json"),
+        "eventRecords": load_fixture("event_records.json"),
+        "pumpRecords": load_fixture("pump_records.json"),
+    }
+
+
+def format_utc(epoch_ms):
+    return datetime.fromtimestamp(epoch_ms / 1000, tz=timezone.utc).strftime(
+        "%Y-%m-%d %H:%M:%S"
+    )
+
+
+class FakeLumi:
+    def __init__(self, data):
+        self.data = data
+        self.token = None
+        self.calls = 0
+
+    def get_pump_cgm_data(self):
+        self.calls += 1
+        return self.data
+
+
+class FakeNs:
+    def __init__(self):
+        self.entry_posts = []
+        self.treatment_posts = []
+        self.devicestatus_posts = []
+
+    def post_entries(self, docs):
+        self.entry_posts.append(list(docs))
+
+    def post_treatments(self, docs):
+        self.treatment_posts.append(list(docs))
+
+    def post_devicestatus(self, doc):
+        self.devicestatus_posts.append(doc)
+
+    @property
+    def entries(self):
+        return [doc for batch in self.entry_posts for doc in batch]
+
+    @property
+    def treatments(self):
+        return [doc for batch in self.treatment_posts for doc in batch]
+
+
+def make_cfg(tmp_path, **overrides):
+    values = {"state_path": str(tmp_path / "state.json")}
+    values.update(overrides)
+    return Config(**values)
+
+
+def test_first_poll_emits_in_window_docs_then_second_poll_emits_zero_new(tmp_path):
+    cfg = make_cfg(tmp_path)
+    state = BridgeState.load(cfg.state_path)
+    lumi = FakeLumi(fixture_data())
+    ns = FakeNs()
+
+    result = poll_once(cfg, state, lumi, ns, now_ms=NOW_MS)
+
+    assert result == {"sgv": 4, "treatments": 4, "devicestatus": 1}
+    assert {entry["identifier"] for entry in ns.entries} == {
+        f"lumipod-cgm-{front_id}" for front_id in EXPECTED_FRONT_IDS
+    }
+    assert {treatment["identifier"] for treatment in ns.treatments} == (
+        EXPECTED_TREATMENT_IDS
+    )
+    assert ns.devicestatus_posts == [devicestatus_doc(fixture_data()["pumpRecords"])]
+    assert state.first_run_epoch_ms == NOW_MS
+    assert set(state.seen_front_record_ids) == EXPECTED_FRONT_IDS
+    assert state.seen_treatment_ids == EXPECTED_TREATMENT_IDS
+
+    saved = BridgeState.load(cfg.state_path)
+    assert saved.seen_front_record_ids == state.seen_front_record_ids
+    assert saved.seen_treatment_ids == state.seen_treatment_ids
+    assert saved.first_run_epoch_ms == NOW_MS
+
+    lumi_again = FakeLumi(fixture_data())
+    ns_again = FakeNs()
+    second = poll_once(cfg, saved, lumi_again, ns_again, now_ms=NOW_MS)
+
+    assert second == {"sgv": 0, "treatments": 0, "devicestatus": 1}
+    assert ns_again.entry_posts == []
+    assert ns_again.treatment_posts == []
+    assert len(ns_again.devicestatus_posts) == 1
+
+
+def test_devicestatus_sent_every_poll_not_deduped(tmp_path):
+    cfg = make_cfg(tmp_path)
+    state = BridgeState.load(cfg.state_path)
+    ns = FakeNs()
+
+    for _ in range(3):
+        result = poll_once(cfg, state, FakeLumi(fixture_data()), ns, now_ms=NOW_MS)
+        assert result["devicestatus"] == 1
+
+    assert len(ns.devicestatus_posts) == 3
+    assert len(ns.entry_posts) == 1
+    assert len(ns.treatment_posts) == 1
+
+
+def test_records_older_than_backfill_window_never_emitted(tmp_path):
+    cfg = make_cfg(tmp_path, backfill_days=1)
+    state = BridgeState.load(cfg.state_path)
+    old = NOW_MS - 2 * DAY_MS
+    new = NOW_MS - 3_600_000
+    data = {
+        "cgmRecords": [
+            {
+                "glucose": 100,
+                "glucoseIsValid": 1,
+                "appTime": format_utc(old),
+                "appTimeZone": "UTC",
+                "dstOffset": 0,
+                "frontRecordId": "old-cgm",
+            },
+            {
+                "glucose": 110,
+                "glucoseIsValid": 1,
+                "appTime": format_utc(new),
+                "appTimeZone": "UTC",
+                "dstOffset": 0,
+                "frontRecordId": "new-cgm",
+            },
+        ],
+        "eventRecords": [
+            {
+                "event": 513,
+                "eventTime": format_utc(old),
+                "eventTimeZone": "UTC",
+                "autoIncrementColumn": 1,
+                "totalBolusOrBasalId": 1.0,
+                "durationOrTotalExtends": 0.0,
+                "bolusRateOrRawValue": 1.0,
+                "unitOrExtendsTime": 0,
+            },
+            {
+                "event": 513,
+                "eventTime": format_utc(new),
+                "eventTimeZone": "UTC",
+                "autoIncrementColumn": 2,
+                "totalBolusOrBasalId": 1.5,
+                "durationOrTotalExtends": 0.0,
+                "bolusRateOrRawValue": 1.5,
+                "unitOrExtendsTime": 0,
+            },
+        ],
+        "pumpRecords": [
+            {
+                "pumpRecordId": "old-pump",
+                "recordTime": format_utc(old),
+                "recordTimeZone": "UTC",
+                "dstOffset": 0,
+                "bolusRate": 0.0,
+                "basalRate": 0.0,
+                "event": 0,
+            },
+            {
+                "pumpRecordId": "new-pump",
+                "recordTime": format_utc(new),
+                "recordTimeZone": "UTC",
+                "dstOffset": 0,
+                "bolusRate": 0.0,
+                "basalRate": 0.0,
+                "event": 0,
+            },
+        ],
+    }
+    ns = FakeNs()
+
+    result = poll_once(cfg, state, FakeLumi(data), ns, now_ms=NOW_MS)
+
+    assert result == {"sgv": 1, "treatments": 1, "devicestatus": 1}
+    assert [entry["identifier"] for entry in ns.entries] == ["lumipod-cgm-new-cgm"]
+    assert [treatment["identifier"] for treatment in ns.treatments] == [
+        "lumipod-ev-2"
+    ]
+    assert len(ns.devicestatus_posts) == 1
+    assert state.seen_front_record_ids == ["new-cgm"]
+
+
+def test_old_only_records_emit_nothing(tmp_path):
+    cfg = make_cfg(tmp_path, backfill_days=1)
+    state = BridgeState.load(cfg.state_path)
+    old = NOW_MS - 2 * DAY_MS
+    data = {
+        "cgmRecords": [
+            {
+                "glucose": 100,
+                "glucoseIsValid": 1,
+                "appTime": format_utc(old),
+                "appTimeZone": "UTC",
+                "dstOffset": 0,
+                "frontRecordId": "old-cgm",
+            }
+        ],
+        "eventRecords": [
+            {
+                "event": 259,
+                "eventTime": format_utc(old),
+                "eventTimeZone": "UTC",
+                "autoIncrementColumn": 9,
+                "carbohydrate": 20,
+            }
+        ],
+        "pumpRecords": [
+            {
+                "pumpRecordId": "old-pump",
+                "recordTime": format_utc(old),
+                "recordTimeZone": "UTC",
+                "dstOffset": 0,
+                "bolusRate": 0.0,
+                "basalRate": 0.0,
+                "event": 0,
+            }
+        ],
+    }
+    ns = FakeNs()
+
+    result = poll_once(cfg, state, FakeLumi(data), ns, now_ms=NOW_MS)
+
+    assert result == {"sgv": 0, "treatments": 0, "devicestatus": 0}
+    assert ns.entry_posts == []
+    assert ns.treatment_posts == []
+    assert ns.devicestatus_posts == []
+
+
+def test_upload_glucose_false_skips_entries(tmp_path):
+    cfg = make_cfg(tmp_path, upload_glucose=False)
+    state = BridgeState.load(cfg.state_path)
+    ns = FakeNs()
+
+    result = poll_once(cfg, state, FakeLumi(fixture_data()), ns, now_ms=NOW_MS)
+
+    assert result == {"sgv": 0, "treatments": 4, "devicestatus": 1}
+    assert ns.entry_posts == []
+    assert state.seen_front_record_ids == []
+    assert len(ns.treatments) == 4
+
+
+def test_emitted_treatment_ids_use_locked_identifiers(tmp_path):
+    cfg = make_cfg(tmp_path)
+    state = BridgeState.load(cfg.state_path)
+    ns = FakeNs()
+
+    poll_once(cfg, state, FakeLumi(fixture_data()), ns, now_ms=NOW_MS)
+
+    assert ns.treatments
+    for treatment in ns.treatments:
+        assert treatment["enteredBy"] == "lumipod-ns-bridge"
+        assert treatment["identifier"].startswith(
+            ("lumipod-ev-", "lumipod-bolus-", "lumipod-tbr-")
+        )
+    assert {treatment["identifier"] for treatment in ns.treatments} == (
+        EXPECTED_TREATMENT_IDS
+    )
+
+
+def test_seen_ids_not_marked_and_state_not_saved_when_post_fails(tmp_path):
+    class FailingNs(FakeNs):
+        def post_treatments(self, docs):
+            raise RuntimeError("ns down")
+
+    cfg = make_cfg(tmp_path)
+    state = BridgeState.load(cfg.state_path)
+
+    with pytest.raises(RuntimeError):
+        poll_once(cfg, state, FakeLumi(fixture_data()), FailingNs(), now_ms=NOW_MS)
+
+    assert state.seen_treatment_ids == set()
+    assert state.seen_front_record_ids == []
+    assert not Path(cfg.state_path).exists()
+
+
+def test_poll_once_persists_and_reuses_token(tmp_path):
+    cfg = make_cfg(tmp_path)
+    state = BridgeState.load(cfg.state_path)
+    lumi = FakeLumi(fixture_data())
+    lumi.token = "session-token"
+
+    poll_once(cfg, state, lumi, FakeNs(), now_ms=NOW_MS)
+
+    saved = BridgeState.load(cfg.state_path)
+    assert saved.token == "session-token"
+
+    next_lumi = FakeLumi(fixture_data())
+    poll_once(cfg, saved, next_lumi, FakeNs(), now_ms=NOW_MS)
+    assert next_lumi.token == "session-token"
