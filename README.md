@@ -1,5 +1,7 @@
 # lumipod-ns-bridge
 
+English | [Русский](README.ru.md)
+
 A private, standalone service that pulls glucose readings, pump delivery history, and app events from the Lumipod vendor cloud and forwards them, deduplicated, to a Nightscout site as entries, treatments, and devicestatus. It only reads from the vendor cloud (no writes) and exchanges credentials directly between the vendor API and your Nightscout instance; it is not a fork or component of any app, and no data passes through a third party. The design spec and locked identifiers are kept in the private development repository, outside this service tree.
 
 ## Quickstart
