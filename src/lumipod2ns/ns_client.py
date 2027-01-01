@@ -17,7 +17,9 @@ _TREATMENTS_JSON_PATH = "/api/v1/treatments.json"
 
 
 class NsError(RuntimeError):
-    pass
+    def __init__(self, message: str, status: int | None = None) -> None:
+        super().__init__(message)
+        self.status = status
 
 
 def _body_snippet(body: bytes, limit: int = 200) -> str:
@@ -76,7 +78,8 @@ class NsClient:
         status, _, body = self._send("GET", path, {})
         if not 200 <= status < 300:
             raise NsError(
-                f"NS v3 authorization failed: HTTP {status}: {_body_snippet(body)}"
+                f"NS v3 authorization failed: HTTP {status}: {_body_snippet(body)}",
+                status=status,
             )
         token = _parse_token(body)
         if not token:
@@ -96,7 +99,10 @@ class NsClient:
             self.token = self._request_jwt()
             self.mode = "v3"
             return self.mode
-        raise NsError(f"NS auth probe failed: HTTP {status}: {_body_snippet(body)}")
+        raise NsError(
+            f"NS auth probe failed: HTTP {status}: {_body_snippet(body)}",
+            status=status,
+        )
 
     def _auth_headers(self, mode: str) -> dict[str, str]:
         if mode == "v1":
@@ -119,7 +125,8 @@ class NsClient:
         )
         if not 200 <= status < 300:
             raise NsError(
-                f"NS {method} {path} failed: HTTP {status}: {_body_snippet(body)}"
+                f"NS {method} {path} failed: HTTP {status}: {_body_snippet(body)}",
+                status=status,
             )
         return body
 

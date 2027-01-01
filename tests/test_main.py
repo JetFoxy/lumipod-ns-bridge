@@ -1,12 +1,15 @@
 import json
+import logging
 from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
 
+from conftest import FakeTransport
 from lumipod2ns.config import Config
 from lumipod2ns.convert import devicestatus_doc
-from lumipod2ns.main import poll_once
+from lumipod2ns.main import _daemon_loop, _startup, poll_once, poll_with_reauth
+from lumipod2ns.ns_client import NsClient, NsError
 from lumipod2ns.state import BridgeState
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -322,3 +325,243 @@ def test_poll_once_persists_and_reuses_token(tmp_path):
     next_lumi = FakeLumi(fixture_data())
     poll_once(cfg, saved, next_lumi, FakeNs(), now_ms=NOW_MS)
     assert next_lumi.token == "session-token"
+
+
+class ReauthFakeNs(FakeNs):
+    def __init__(self, failures=1):
+        super().__init__()
+        self.failures = failures
+        self.auth_calls = 0
+        self.mode = "v3"
+
+    def post_entries(self, docs):
+        if self.failures > 0:
+            self.failures -= 1
+            raise NsError("NS POST /api/v1/entries failed: HTTP 401: Unauthorized", status=401)
+        super().post_entries(docs)
+
+    def detect_auth(self):
+        self.auth_calls += 1
+        self.mode = "v1"
+        return self.mode
+
+
+def test_poll_with_reauth_calls_detect_auth_once_and_retries_after_401(tmp_path):
+    cfg = make_cfg(tmp_path)
+    state = BridgeState.load(cfg.state_path)
+    ns = ReauthFakeNs(failures=1)
+
+    result = poll_with_reauth(cfg, state, FakeLumi(fixture_data()), ns, now_ms=NOW_MS)
+
+    assert result == {"sgv": 4, "treatments": 4, "devicestatus": 1}
+    assert ns.auth_calls == 1
+    assert len(ns.entries) == 4
+    assert ns.mode == "v1"
+
+
+def test_poll_with_reauth_surfaces_second_consecutive_401(tmp_path):
+    cfg = make_cfg(tmp_path)
+    state = BridgeState.load(cfg.state_path)
+    ns = ReauthFakeNs(failures=2)
+
+    with pytest.raises(NsError) as excinfo:
+        poll_with_reauth(cfg, state, FakeLumi(fixture_data()), ns, now_ms=NOW_MS)
+
+    assert excinfo.value.status == 401
+    assert ns.auth_calls == 1
+    assert ns.entry_posts == []
+    assert state.seen_treatment_ids == set()
+
+
+def test_poll_with_reauth_does_not_retry_non_401_ns_error(tmp_path):
+    class ServerErrorNs(FakeNs):
+        def __init__(self):
+            super().__init__()
+            self.auth_calls = 0
+
+        def post_entries(self, docs):
+            raise NsError("NS POST /api/v1/entries failed: HTTP 500: boom", status=500)
+
+        def detect_auth(self):
+            self.auth_calls += 1
+            return "v1"
+
+    cfg = make_cfg(tmp_path)
+    state = BridgeState.load(cfg.state_path)
+    ns = ServerErrorNs()
+
+    with pytest.raises(NsError):
+        poll_with_reauth(cfg, state, FakeLumi(fixture_data()), ns, now_ms=NOW_MS)
+
+    assert ns.auth_calls == 0
+
+
+def test_poll_with_reauth_refreshes_real_ns_client_token_on_401(tmp_path):
+    transport = FakeTransport(
+        [
+            (401, {}, b"Unauthorized"),
+            (200, {}, b"jwt-token-1"),
+            (401, {}, b"Unauthorized"),
+            (401, {}, b"Unauthorized"),
+            (200, {}, b"jwt-token-2"),
+            (200, {}, b"{}"),
+            (200, {}, b"{}"),
+            (200, {}, b"{}"),
+        ]
+    )
+    ns = NsClient("https://ns.example.test", "test-secret", transport=transport)
+    assert ns.detect_auth() == "v3"
+
+    cfg = make_cfg(tmp_path)
+    state = BridgeState.load(cfg.state_path)
+    result = poll_with_reauth(cfg, state, FakeLumi(fixture_data()), ns, now_ms=NOW_MS)
+
+    assert result == {"sgv": 4, "treatments": 4, "devicestatus": 1}
+    assert ns.mode == "v3"
+    assert ns.token == "jwt-token-2"
+    post_requests = [
+        request for request in transport.requests if request["method"] == "POST"
+    ]
+    assert len(post_requests) == 4
+    assert post_requests[0]["headers"]["Authorization"] == "Bearer jwt-token-1"
+    for request in post_requests[1:]:
+        assert request["headers"]["Authorization"] == "Bearer jwt-token-2"
+
+
+def test_daemon_loop_backoff_doubles_up_to_cap_and_resets_on_success(tmp_path):
+    class FlakyLumi(FakeLumi):
+        def __init__(self, data, failures):
+            super().__init__(data)
+            self.failures = failures
+
+        def get_pump_cgm_data(self):
+            if self.failures > 0:
+                self.failures -= 1
+                raise RuntimeError("vendor down")
+            return super().get_pump_cgm_data()
+
+    cfg = make_cfg(tmp_path, poll_interval_sec=10)
+    state = BridgeState.load(cfg.state_path)
+    lumi = FlakyLumi(fixture_data(), failures=3)
+    ns = FakeNs()
+    sleeps = []
+
+    _daemon_loop(
+        cfg,
+        state,
+        lumi,
+        ns,
+        on_startup=lambda: None,
+        sleep=sleeps.append,
+        now_fn=lambda: NOW_MS,
+        max_iterations=5,
+    )
+
+    assert sleeps == [10, 20, 40, 10, 10]
+    assert lumi.calls == 2
+    assert len(ns.treatment_posts) == 1
+
+
+def test_daemon_loop_caps_backoff_at_600_seconds(tmp_path):
+    class DownLumi(FakeLumi):
+        def get_pump_cgm_data(self):
+            self.calls += 1
+            raise RuntimeError("vendor down")
+
+    cfg = make_cfg(tmp_path, poll_interval_sec=300)
+    state = BridgeState.load(cfg.state_path)
+    sleeps = []
+
+    _daemon_loop(
+        cfg,
+        state,
+        DownLumi(fixture_data()),
+        FakeNs(),
+        on_startup=lambda: None,
+        sleep=sleeps.append,
+        now_fn=lambda: NOW_MS,
+        max_iterations=3,
+    )
+
+    assert sleeps == [300, 600, 600]
+
+
+def test_daemon_loop_retries_startup_failure_before_polling(tmp_path):
+    cfg = make_cfg(tmp_path, poll_interval_sec=10)
+    state = BridgeState.load(cfg.state_path)
+    lumi = FakeLumi(fixture_data())
+    ns = FakeNs()
+    sleeps = []
+    startup_attempts = []
+
+    def on_startup():
+        startup_attempts.append(1)
+        if len(startup_attempts) == 1:
+            raise RuntimeError("ns probe failed")
+
+    _daemon_loop(
+        cfg,
+        state,
+        lumi,
+        ns,
+        on_startup=on_startup,
+        sleep=sleeps.append,
+        now_fn=lambda: NOW_MS,
+        max_iterations=2,
+    )
+
+    assert len(startup_attempts) == 2
+    assert lumi.calls == 1
+    assert sleeps == [10, 10]
+
+
+def test_startup_logs_detected_auth_mode(tmp_path, caplog):
+    class AuthNs(FakeNs):
+        def __init__(self, mode):
+            super().__init__()
+            self.auth_mode = mode
+
+        def detect_auth(self):
+            return self.auth_mode
+
+        def fetch_treatment_identifiers(self, count=500):
+            return {"lumipod-ev-1001"}
+
+    cfg = make_cfg(tmp_path)
+    state = BridgeState.load(cfg.state_path)
+    ns = AuthNs("v3")
+
+    with caplog.at_level(logging.INFO, logger="lumipod2ns.main"):
+        _startup(cfg, state, ns)
+
+    assert any(
+        "auth mode detected: v3" in record.getMessage() for record in caplog.records
+    )
+    assert state.seen_treatment_ids == {"lumipod-ev-1001"}
+
+
+def test_startup_reconciles_only_when_state_file_missing(tmp_path):
+    class ReconcileNs(FakeNs):
+        def __init__(self):
+            super().__init__()
+            self.fetch_calls = 0
+
+        def detect_auth(self):
+            return "v1"
+
+        def fetch_treatment_identifiers(self, count=500):
+            self.fetch_calls += 1
+            return {"lumipod-ev-1001"}
+
+    cfg = make_cfg(tmp_path)
+    fresh_state = BridgeState.load(cfg.state_path)
+    ns = ReconcileNs()
+    _startup(cfg, fresh_state, ns)
+    assert ns.fetch_calls == 1
+    assert fresh_state.seen_treatment_ids == {"lumipod-ev-1001"}
+
+    fresh_state.save(cfg.state_path)
+    loaded_state = BridgeState.load(cfg.state_path)
+    ns_again = ReconcileNs()
+    _startup(cfg, loaded_state, ns_again)
+    assert ns_again.fetch_calls == 0
