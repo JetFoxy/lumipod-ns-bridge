@@ -1,0 +1,58 @@
+[
+  {
+    "glucose": 120,
+    "glucoseIsValid": 1,
+    "appTime": "2027-01-01 10:00:00",
+    "appTimeZone": "Europe/Moscow",
+    "dstOffset": 0,
+    "frontRecordId": "f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f1"
+  },
+  {
+    "glucose": 95,
+    "glucoseIsValid": 1,
+    "appTime": "2027-01-01 08:00:00",
+    "appTimeZone": "Europe/Moscow",
+    "dstOffset": 0,
+    "frontRecordId": "f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f2"
+  },
+  {
+    "glucose": 140,
+    "glucoseIsValid": 1,
+    "appTime": "2027-01-01 12:00:00",
+    "appTimeZone": "Europe/Berlin",
+    "dstOffset": 3600,
+    "frontRecordId": "f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f3"
+  },
+  {
+    "glucose": 88,
+    "glucoseIsValid": 0,
+    "appTime": "2027-01-01 07:00:00",
+    "appTimeZone": "Europe/Moscow",
+    "dstOffset": 0,
+    "frontRecordId": "f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f4"
+  },
+  {
+    "glucose": 0,
+    "glucoseIsValid": 1,
+    "appTime": "2027-01-01 07:05:00",
+    "appTimeZone": "Europe/Moscow",
+    "dstOffset": 0,
+    "frontRecordId": "f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f5"
+  },
+  {
+    "glucose": 1001,
+    "glucoseIsValid": 1,
+    "appTime": "2027-01-01 07:10:00",
+    "appTimeZone": "Europe/Moscow",
+    "dstOffset": 0,
+    "frontRecordId": "f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f6"
+  },
+  {
+    "glucose": 1000,
+    "glucoseIsValid": 1,
+    "appTime": "2027-01-01 09:00:00",
+    "appTimeZone": "Europe/Moscow",
+    "dstOffset": 0,
+    "frontRecordId": "f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f7"
+  }
+]
