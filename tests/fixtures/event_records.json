@@ -1,0 +1,29 @@
+[
+  {
+    "event": 513,
+    "eventTime": "2027-01-01 10:00:00",
+    "eventTimeZone": "Europe/Moscow",
+    "autoIncrementColumn": 1001,
+    "totalBolusOrBasalId": 2.0,
+    "durationOrTotalExtends": 0.5,
+    "bolusRateOrRawValue": 2.0,
+    "unitOrExtendsTime": 1800
+  },
+  {
+    "event": 513,
+    "eventTime": "2027-01-01 12:00:00",
+    "eventTimeZone": "Europe/Moscow",
+    "autoIncrementColumn": 1002,
+    "totalBolusOrBasalId": 1.5,
+    "durationOrTotalExtends": 1.0,
+    "bolusRateOrRawValue": 1.5,
+    "unitOrExtendsTime": 0
+  },
+  {
+    "event": 259,
+    "eventTime": "2027-01-01 10:05:00",
+    "eventTimeZone": "Europe/Moscow",
+    "autoIncrementColumn": 1003,
+    "carbohydrate": 30
+  }
+]
