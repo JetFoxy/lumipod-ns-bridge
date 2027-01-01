@@ -138,6 +138,11 @@ class BridgeState:
             text = Path(path).read_text(encoding="utf-8")
         except FileNotFoundError:
             return cls._fresh_state(now_ms, front_record_cap)
+        except (OSError, UnicodeDecodeError) as exc:
+            logger.warning(
+                "state file %s is unreadable (%s); starting fresh", path, exc
+            )
+            return cls._fresh_state(now_ms, front_record_cap)
         try:
             data = json.loads(text)
             if not isinstance(data, dict):

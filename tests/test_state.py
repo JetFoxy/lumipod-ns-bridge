@@ -153,6 +153,33 @@ def test_corrupt_state_json_falls_back_to_fresh_state(tmp_path, caplog):
     assert any("corrupt" in record.getMessage() for record in caplog.records)
 
 
+def test_invalid_utf8_state_file_falls_back_to_fresh_state(tmp_path, caplog):
+    path = tmp_path / "state.json"
+    path.write_bytes(b"\xff\xfe{not")
+
+    with caplog.at_level("WARNING", logger="lumipod2ns.state"):
+        state = BridgeState.load(str(path), now_ms=1798000000000)
+
+    assert state.first_run_epoch_ms == 1798000000000
+    assert state._fresh is True
+    assert state.seen_treatment_ids == set()
+    assert state.seen_front_record_ids == []
+    assert state.token is None
+    assert any("unreadable" in record.getMessage() for record in caplog.records)
+
+
+def test_unreadable_state_file_falls_back_to_fresh_state(tmp_path, caplog):
+    path = tmp_path / "state.json"
+    path.mkdir()
+
+    with caplog.at_level("WARNING", logger="lumipod2ns.state"):
+        state = BridgeState.load(str(path), now_ms=1798000000000)
+
+    assert state.first_run_epoch_ms == 1798000000000
+    assert state._fresh is True
+    assert any("unreadable" in record.getMessage() for record in caplog.records)
+
+
 def test_non_object_state_json_falls_back_to_fresh_state(tmp_path):
     path = tmp_path / "state.json"
     path.write_text("[1, 2, 3]")
