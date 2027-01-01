@@ -1,0 +1,17 @@
+[Unit]
+Description=Lumipod to Nightscout bridge
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=lumipod
+Group=lumipod
+WorkingDirectory=/opt/lumipod-ns-bridge
+Environment=TZ=Europe/Moscow
+ExecStart=/opt/lumipod-ns-bridge/.venv/bin/python -m lumipod2ns.main --config /opt/lumipod-ns-bridge/config.toml
+Restart=on-failure
+RestartSec=15
+
+[Install]
+WantedBy=multi-user.target

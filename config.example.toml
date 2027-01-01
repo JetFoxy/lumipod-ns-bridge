@@ -1,0 +1,9 @@
+[lumipod2ns]
+lumipod_username = "<account>"
+lumipod_password = "<password>"
+ns_url = "https://<your-nightscout>"
+ns_secret = "<api-secret>"
+poll_interval_sec = 300
+backfill_days = 14
+upload_glucose = true
+state_path = "state.json"
