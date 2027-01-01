@@ -61,10 +61,8 @@ def decrypt_envelope(body: bytes, encrypted: bool) -> dict:
     if not isinstance(parsed, dict):
         raise EnvelopeError("response body must be a JSON object")
 
-    if not encrypted:
+    if not encrypted or "encryptData" not in parsed:
         return parsed
-    if "encryptData" not in parsed:
-        raise EnvelopeError("encrypted response is missing encryptData")
 
     plain = _decrypt_encrypt_data(parsed["encryptData"])
     try:

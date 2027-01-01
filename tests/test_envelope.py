@@ -70,11 +70,12 @@ def test_plain_json_passthrough():
     assert decrypt_envelope(body, encrypted=False) == original
 
 
-def test_encrypted_true_plain_body_missing_key_raises():
-    body = b'{"code":0,"msg":"ok"}'
+@pytest.mark.parametrize("encrypted", [False, True])
+def test_plain_body_without_encrypt_data_passes_through(encrypted):
+    original = {"code": 803, "msg": "session expired"}
+    body = json.dumps(original).encode()
 
-    with pytest.raises(EnvelopeError):
-        decrypt_envelope(body, encrypted=True)
+    assert decrypt_envelope(body, encrypted=encrypted) == original
 
 
 def test_encrypted_true_invalid_base64_raises():
