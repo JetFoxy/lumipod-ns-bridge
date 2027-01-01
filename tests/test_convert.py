@@ -238,6 +238,77 @@ def test_integrated_bolus_run_outside_513_window_kept():
     assert treatments[0]["insulin"] == 0.5
 
 
+def test_integrated_bolus_sparse_run_closing_sample_within_513_window_suppressed():
+    events = bolus_treatments(load_event_records())
+    records = [
+        {
+            "pumpRecordId": "pump-rec-sparse",
+            "recordTime": "2027-01-01 09:57:00",
+            "recordTimeZone": "Europe/Moscow",
+            "dstOffset": 0,
+            "bolusRate": 160.0,
+            "event": 0,
+        },
+        {
+            "pumpRecordId": "pump-rec-sparse-2",
+            "recordTime": "2027-01-01 10:01:00",
+            "recordTimeZone": "Europe/Moscow",
+            "dstOffset": 0,
+            "bolusRate": 0.0,
+            "event": 0,
+        },
+    ]
+    assert integrated_bolus_treatments(records, events) == []
+
+
+def test_integrated_bolus_suppression_window_exact_boundary():
+    events = bolus_treatments(load_event_records())
+    records = [
+        {
+            "pumpRecordId": "pump-rec-edge",
+            "recordTime": "2027-01-01 09:50:00",
+            "recordTimeZone": "Europe/Moscow",
+            "dstOffset": 0,
+            "bolusRate": 160.0,
+            "event": 0,
+        },
+        {
+            "pumpRecordId": "pump-rec-edge-2",
+            "recordTime": "2027-01-01 09:58:00",
+            "recordTimeZone": "Europe/Moscow",
+            "dstOffset": 0,
+            "bolusRate": 0.0,
+            "event": 0,
+        },
+    ]
+    assert integrated_bolus_treatments(records, events) == []
+
+
+def test_integrated_bolus_just_before_513_window_kept():
+    events = bolus_treatments(load_event_records())
+    records = [
+        {
+            "pumpRecordId": "pump-rec-before",
+            "recordTime": "2027-01-01 09:50:00",
+            "recordTimeZone": "Europe/Moscow",
+            "dstOffset": 0,
+            "bolusRate": 160.0,
+            "event": 0,
+        },
+        {
+            "pumpRecordId": "pump-rec-before-2",
+            "recordTime": "2027-01-01 09:57:59",
+            "recordTimeZone": "Europe/Moscow",
+            "dstOffset": 0,
+            "bolusRate": 0.0,
+            "event": 0,
+        },
+    ]
+    treatments = integrated_bolus_treatments(records, events)
+
+    assert [t["identifier"] for t in treatments] == ["lumipod-bolus-pump-rec-before"]
+
+
 def test_integrated_bolus_drops_dose_above_35():
     records = [
         {

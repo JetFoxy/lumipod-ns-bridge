@@ -120,7 +120,10 @@ def integrated_bolus_treatments(
             continue
 
         run_start = samples[start][0]
-        run_end = samples[end][0]
+        if end + 1 < count:
+            run_end = samples[end + 1][0]
+        else:
+            run_end = samples[end][0]
         if any(run_start <= w_end and run_end >= w_start for w_start, w_end in windows):
             continue
 
