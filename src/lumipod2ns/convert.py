@@ -75,6 +75,144 @@ def bolus_treatments(events: list[dict]) -> list[dict]:
     return treatments
 
 
+_TBR_RUN = 112
+_TBR_CANCEL = 111
+_TBR_BEGIN = 264704
+_TBR_END = 264960
+_TBR_EVENT_MASK = 0xFFFF00
+_TBR_CONTEXT_WINDOW_MS = 30 * 60 * 1000
+
+
+def _event_time_ms(event: dict) -> int:
+    return parse_local_time(
+        event["eventTime"],
+        event.get("eventTimeZone", ""),
+        int(event.get("dstOffset", 0)),
+    )
+
+
+def _pump_time_ms(record: dict) -> int:
+    return parse_local_time(
+        record["recordTime"],
+        record.get("recordTimeZone", ""),
+        int(record.get("dstOffset", 0)),
+    )
+
+
+def _percent_value(raw) -> int | float:
+    value = float(raw or 0)
+    return int(value) if value.is_integer() else value
+
+
+def _nearest_basal_rate(samples: list[tuple[int, float]], time_ms: int) -> float | None:
+    nearest: tuple[int, float] | None = None
+    nearest_delta: int | None = None
+    for sample_time, rate in samples:
+        delta = abs(sample_time - time_ms)
+        if delta > _TBR_CONTEXT_WINDOW_MS:
+            continue
+        if (
+            nearest_delta is None
+            or delta < nearest_delta
+            or (delta == nearest_delta and sample_time < nearest[0])
+        ):
+            nearest = (sample_time, rate)
+            nearest_delta = delta
+    return nearest[1] if nearest is not None else None
+
+
+def tbr_treatments(events: list[dict], pump_records: list[dict]) -> list[dict]:
+    pump_times = []
+    for record in pump_records:
+        pump_times.append((_pump_time_ms(record), record))
+
+    basal_samples: list[tuple[int, float]] = []
+    for time_ms, record in pump_times:
+        rate_raw = record.get("basalRate")
+        if rate_raw is None:
+            continue
+        basal_samples.append((time_ms, float(rate_raw)))
+    basal_samples.sort(key=lambda sample: sample[0])
+
+    app_events: list[tuple[int, int, dict]] = []
+    for event in events:
+        code = event.get("event")
+        if code not in (_TBR_RUN, _TBR_CANCEL):
+            continue
+        app_events.append((_event_time_ms(event), int(code), event))
+    app_events.sort(key=lambda item: item[0])
+
+    treatments: list[dict] = []
+    pending_percent: list[tuple[int, dict, int | float]] = []
+    open_tbrs: list[tuple[int, dict]] = []
+    for time_ms, code, event in app_events:
+        if code == _TBR_RUN:
+            duration_sec = float(event.get("durationOrTotalExtends") or 0)
+            treatment = {
+                "eventType": "Temp Basal",
+                "duration": duration_sec / 60.0,
+                "date": time_ms,
+                "enteredBy": "lumipod-ns-bridge",
+                "identifier": f"lumipod-ev-{event['autoIncrementColumn']}",
+            }
+            unit = event.get("unitOrExtendsTime")
+            raw = event.get("bolusRateOrRawValue")
+            if unit is not None and int(unit) == 1:
+                treatment["absolute"] = round(float(raw or 0) / 160.0, 3)
+            else:
+                percent = _percent_value(raw)
+                treatment["lumipod"] = {"percent": percent}
+                pending_percent.append((time_ms, treatment, percent))
+            treatments.append(treatment)
+            open_tbrs.append((time_ms, treatment))
+        elif open_tbrs:
+            open_ms, treatment = open_tbrs.pop()
+            treatment["duration"] = (time_ms - open_ms) / 60000.0
+
+    for time_ms, treatment, percent in pending_percent:
+        context = _nearest_basal_rate(basal_samples, time_ms)
+        if context is not None:
+            treatment["absolute"] = round(context / 160.0 * percent / 100.0, 3)
+
+    app_run_times = [
+        time_ms for time_ms, code, _ in app_events if code == _TBR_RUN
+    ]
+    pump_events: list[tuple[int, int, dict]] = []
+    for time_ms, record in pump_times:
+        code = int(record.get("event") or 0) & _TBR_EVENT_MASK
+        if code in (_TBR_BEGIN, _TBR_END):
+            pump_events.append((time_ms, code, record))
+    pump_events.sort(key=lambda item: item[0])
+
+    open_begin: tuple[int, dict] | None = None
+    for time_ms, code, record in pump_events:
+        if code == _TBR_BEGIN:
+            open_begin = (time_ms, record)
+            continue
+        if open_begin is None:
+            continue
+        begin_ms, begin_record = open_begin
+        open_begin = None
+        if time_ms <= begin_ms:
+            continue
+        if any(begin_ms <= app_time <= time_ms for app_time in app_run_times):
+            continue
+        treatment = {
+            "eventType": "Temp Basal",
+            "duration": (time_ms - begin_ms) / 60000.0,
+            "date": begin_ms,
+            "enteredBy": "lumipod-ns-bridge",
+            "identifier": f"lumipod-tbr-{begin_record['pumpRecordId']}",
+        }
+        basal_raw = begin_record.get("basalRate")
+        if basal_raw is not None:
+            treatment["absolute"] = round(float(basal_raw) / 160.0, 3)
+        treatments.append(treatment)
+
+    treatments.sort(key=lambda treatment: treatment["date"])
+    return treatments
+
+
 def _is_prime_or_rewind(event: int) -> bool:
     return (int(event or 0) & 0xFFFF00) in (263936, 264192)
 

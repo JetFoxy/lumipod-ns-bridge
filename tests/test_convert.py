@@ -5,6 +5,7 @@ from lumipod2ns.convert import (
     bolus_treatments,
     integrated_bolus_treatments,
     sgv_entries,
+    tbr_treatments,
 )
 
 FIXTURE = Path(__file__).parent / "fixtures" / "cgm_records.json"
@@ -379,3 +380,230 @@ def test_integrated_bolus_drops_nonpositive_dose():
 
 def test_integrated_bolus_empty_input():
     assert integrated_bolus_treatments([], []) == []
+
+
+def _tbr_event(
+    auto_id,
+    event_time,
+    *,
+    code=112,
+    unit_or_extends=None,
+    rate=0,
+    duration_sec=0,
+):
+    event = {
+        "event": code,
+        "eventTime": event_time,
+        "eventTimeZone": "Europe/Moscow",
+        "autoIncrementColumn": auto_id,
+    }
+    if unit_or_extends is not None:
+        event["unitOrExtendsTime"] = unit_or_extends
+        event["bolusRateOrRawValue"] = rate
+        event["durationOrTotalExtends"] = duration_sec
+    return event
+
+
+def _pump_record(pump_id, record_time, *, basal_rate=0.0, event=0):
+    return {
+        "pumpRecordId": pump_id,
+        "recordTime": record_time,
+        "recordTimeZone": "Europe/Moscow",
+        "dstOffset": 0,
+        "bolusRate": 0.0,
+        "basalRate": basal_rate,
+        "event": event,
+    }
+
+
+def test_tbr_absolute_112_event():
+    events = [
+        _tbr_event(
+            2001,
+            "2027-01-01 10:00:00",
+            unit_or_extends=1,
+            rate=160.0,
+            duration_sec=3600,
+        )
+    ]
+    treatments = tbr_treatments(events, [])
+
+    assert len(treatments) == 1
+    treatment = treatments[0]
+    assert treatment["eventType"] == "Temp Basal"
+    assert treatment["duration"] == 60.0
+    assert treatment["date"] == 1798786800000
+    assert treatment["absolute"] == 1.0
+    assert treatment["identifier"] == "lumipod-ev-2001"
+    assert treatment["enteredBy"] == "lumipod-ns-bridge"
+    assert "lumipod" not in treatment
+
+
+def test_tbr_percent_112_uses_nearest_basal_context():
+    events = [
+        _tbr_event(
+            2002,
+            "2027-01-01 10:00:00",
+            unit_or_extends=2,
+            rate=150,
+            duration_sec=1800,
+        )
+    ]
+    records = [_pump_record("pump-rec-ctx", "2027-01-01 09:50:00", basal_rate=160.0)]
+    treatments = tbr_treatments(events, records)
+
+    assert len(treatments) == 1
+    treatment = treatments[0]
+    assert treatment["duration"] == 30.0
+    assert treatment["absolute"] == 1.5
+    assert treatment["lumipod"] == {"percent": 150}
+    assert treatment["identifier"] == "lumipod-ev-2002"
+
+
+def test_tbr_percent_without_context_degrades_to_percent_only():
+    events = [
+        _tbr_event(
+            2003,
+            "2027-01-01 10:00:00",
+            unit_or_extends=2,
+            rate=150,
+            duration_sec=1800,
+        )
+    ]
+    records = [_pump_record("pump-rec-far", "2027-01-01 09:29:00", basal_rate=160.0)]
+    treatments = tbr_treatments(events, records)
+
+    assert len(treatments) == 1
+    treatment = treatments[0]
+    assert treatment["lumipod"] == {"percent": 150}
+    assert "absolute" not in treatment
+    assert treatment["duration"] == 30.0
+
+
+def test_tbr_percent_no_pump_records_does_not_crash():
+    events = [
+        _tbr_event(
+            2004,
+            "2027-01-01 10:00:00",
+            unit_or_extends=2,
+            rate=120,
+            duration_sec=600,
+        )
+    ]
+    treatments = tbr_treatments(events, [])
+
+    assert len(treatments) == 1
+    assert treatments[0]["lumipod"] == {"percent": 120}
+    assert "absolute" not in treatments[0]
+
+
+def test_tbr_111_cancel_closes_open_treatment_duration():
+    events = [
+        _tbr_event(
+            2005,
+            "2027-01-01 10:00:00",
+            unit_or_extends=1,
+            rate=160.0,
+            duration_sec=3600,
+        ),
+        _tbr_event(2006, "2027-01-01 10:25:00", code=111),
+    ]
+    treatments = tbr_treatments(events, [])
+
+    assert len(treatments) == 1
+    assert treatments[0]["duration"] == 25.0
+    assert treatments[0]["date"] == 1798786800000
+    assert treatments[0]["identifier"] == "lumipod-ev-2005"
+
+
+def test_tbr_pump_pair_264704_264960():
+    records = [
+        _pump_record(
+            "pump-rec-tbr-begin",
+            "2027-01-01 09:00:00",
+            basal_rate=240.0,
+            event=264704,
+        ),
+        _pump_record(
+            "pump-rec-tbr-end",
+            "2027-01-01 09:30:00",
+            basal_rate=0.0,
+            event=264960,
+        ),
+    ]
+    treatments = tbr_treatments([], records)
+
+    assert len(treatments) == 1
+    treatment = treatments[0]
+    assert treatment["eventType"] == "Temp Basal"
+    assert treatment["duration"] == 30.0
+    assert treatment["date"] == 1798783200000
+    assert treatment["absolute"] == 1.5
+    assert treatment["identifier"] == "lumipod-tbr-pump-rec-tbr-begin"
+    assert treatment["enteredBy"] == "lumipod-ns-bridge"
+
+
+def test_tbr_pump_pair_suppressed_by_112_inside_window():
+    events = [
+        _tbr_event(
+            3001,
+            "2027-01-01 09:10:00",
+            unit_or_extends=1,
+            rate=160.0,
+            duration_sec=1800,
+        )
+    ]
+    records = [
+        _pump_record(
+            "pump-rec-tbr-begin",
+            "2027-01-01 09:00:00",
+            basal_rate=240.0,
+            event=264704,
+        ),
+        _pump_record(
+            "pump-rec-tbr-end",
+            "2027-01-01 09:30:00",
+            basal_rate=0.0,
+            event=264960,
+        ),
+    ]
+    treatments = tbr_treatments(events, records)
+
+    assert [t["identifier"] for t in treatments] == ["lumipod-ev-3001"]
+    assert treatments[0]["duration"] == 30.0
+
+
+def test_tbr_pump_pair_kept_when_112_outside_window():
+    events = [
+        _tbr_event(
+            3002,
+            "2027-01-01 09:45:00",
+            unit_or_extends=1,
+            rate=160.0,
+            duration_sec=1800,
+        )
+    ]
+    records = [
+        _pump_record(
+            "pump-rec-tbr-begin",
+            "2027-01-01 09:00:00",
+            basal_rate=240.0,
+            event=264704,
+        ),
+        _pump_record(
+            "pump-rec-tbr-end",
+            "2027-01-01 09:30:00",
+            basal_rate=0.0,
+            event=264960,
+        ),
+    ]
+    treatments = tbr_treatments(events, records)
+
+    assert [t["identifier"] for t in treatments] == [
+        "lumipod-tbr-pump-rec-tbr-begin",
+        "lumipod-ev-3002",
+    ]
+
+
+def test_tbr_empty_input():
+    assert tbr_treatments([], []) == []
