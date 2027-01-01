@@ -5,7 +5,7 @@ from urllib.parse import urljoin
 
 import requests
 
-from lumipod2ns.envelope import EnvelopeError, decrypt_envelope
+from lumipod2ns.envelope import EnvelopeError, decrypt_envelope, encrypt_request
 from lumipod2ns.timeutil import current_dst_offset_sec, local_zone_name
 
 DEFAULT_BASE_URL = "https://gateway.lumiflex.ru/backend/pump-cgm-sys/"
@@ -141,7 +141,7 @@ class LumipodClient:
         payload = self._request_json(
             "POST",
             LOGIN_PATH,
-            {"username": self.username, "password": self.password},
+            encrypt_request({"username": self.username, "password": self.password}),
         )
         code = _as_code(payload)
         if code in _SESSION_EXPIRED_CODES:

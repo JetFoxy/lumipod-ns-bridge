@@ -14,6 +14,7 @@ _ENTRIES_PATH = "/api/v1/entries"
 _TREATMENTS_PATH = "/api/v1/treatments"
 _DEVICESTATUS_PATH = "/api/v1/devicestatus"
 _TREATMENTS_JSON_PATH = "/api/v1/treatments.json"
+_ENTRIES_BATCH_SIZE = 250
 
 
 class NsError(RuntimeError):
@@ -133,7 +134,10 @@ class NsClient:
     def post_entries(self, docs: list[dict]) -> None:
         if not docs:
             return
-        self._authorized("POST", _ENTRIES_PATH, docs)
+        for start in range(0, len(docs), _ENTRIES_BATCH_SIZE):
+            self._authorized(
+                "POST", _ENTRIES_PATH, docs[start : start + _ENTRIES_BATCH_SIZE]
+            )
 
     def post_treatments(self, docs: list[dict]) -> None:
         if not docs:

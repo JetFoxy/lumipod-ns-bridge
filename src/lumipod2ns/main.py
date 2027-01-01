@@ -17,7 +17,7 @@ from lumipod2ns.convert import (
 )
 from lumipod2ns.lumipod_client import LumipodClient
 from lumipod2ns.ns_client import NsClient, NsError
-from lumipod2ns.state import BridgeState
+from lumipod2ns.state import BridgeState, front_record_cap
 
 DAY_MS = 86_400_000
 MAX_BACKOFF_SEC = 600
@@ -76,11 +76,12 @@ def _collect(
     event_records = data.get("eventRecords") or []
     pump_records = data.get("pumpRecords") or []
 
+    warnings: list[str] = []
     new_entries: list[dict] = []
     new_front_ids: list[str] = []
     if cfg.upload_glucose:
         seen_front = set(state.seen_front_record_ids)
-        for entry in sgv_entries(cgm_records, upload=True):
+        for entry in sgv_entries(cgm_records, upload=True, warnings=warnings):
             if entry["date"] < cutoff_ms:
                 continue
             front_id = entry["identifier"].removeprefix("lumipod-cgm-")
@@ -90,12 +91,14 @@ def _collect(
             new_entries.append(entry)
             new_front_ids.append(front_id)
 
-    event_boluses = bolus_treatments(event_records)
+    event_boluses = bolus_treatments(event_records, warnings=warnings)
     candidates = [
         *event_boluses,
-        *integrated_bolus_treatments(pump_records, event_boluses),
-        *tbr_treatments(event_records, pump_records),
-        *other_treatments(event_records),
+        *integrated_bolus_treatments(
+            pump_records, event_boluses, warnings=warnings
+        ),
+        *tbr_treatments(event_records, pump_records, warnings=warnings),
+        *other_treatments(event_records, warnings=warnings),
     ]
     candidates.sort(key=lambda treatment: treatment["date"])
     new_treatments: list[dict] = []
@@ -111,9 +114,12 @@ def _collect(
         new_treatments.append(treatment)
         new_treatment_ids.append(identifier)
 
-    ds_doc = devicestatus_doc(pump_records)
+    ds_doc = devicestatus_doc(pump_records, warnings=warnings)
     if ds_doc is not None and ds_doc["pump"]["clock"] < cutoff_ms:
         ds_doc = None
+
+    if warnings:
+        logger.warning("skipped %d unparseable vendor records", len(warnings))
 
     return new_entries, new_treatments, ds_doc, new_front_ids, new_treatment_ids
 
@@ -257,6 +263,12 @@ def _make_ns(cfg: Config) -> NsClient:
     return NsClient(cfg.ns_url, cfg.ns_secret)
 
 
+def _load_state(cfg: Config) -> BridgeState:
+    return BridgeState.load(
+        cfg.state_path, front_record_cap=front_record_cap(cfg.backfill_days)
+    )
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="lumipod2ns",
@@ -293,7 +305,7 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 1
 
-    state = BridgeState.load(cfg.state_path)
+    state = _load_state(cfg)
     lumi = _make_lumipod(cfg)
 
     if args.dry_run:

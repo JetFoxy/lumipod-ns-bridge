@@ -8,7 +8,7 @@ from functools import lru_cache
 from Crypto.Cipher import PKCS1_v1_5
 from Crypto.PublicKey import RSA
 
-from lumipod2ns.keys import RSA_PRIVATE_KEY_B64
+from lumipod2ns.keys import RSA_PRIVATE_KEY_B64, RSA_PUBLIC_KEY_B64
 
 
 class EnvelopeError(ValueError):
@@ -19,6 +19,26 @@ class EnvelopeError(ValueError):
 def _private_key() -> RSA.RsaKey:
     der = base64.b64decode("".join(RSA_PRIVATE_KEY_B64.split()))
     return RSA.import_key(der)
+
+
+@lru_cache(maxsize=1)
+def _public_key() -> RSA.RsaKey:
+    return RSA.import_key(base64.b64decode("".join(RSA_PUBLIC_KEY_B64.split())))
+
+
+def encrypt_request(body: dict) -> dict:
+    key = _public_key()
+    chunk_size = key.size_in_bytes() - 11
+    plain = json.dumps(
+        body, ensure_ascii=False, separators=(",", ":")
+    ).encode("utf-8")
+    cipher = PKCS1_v1_5.new(key)
+    chunks = [
+        cipher.encrypt(plain[offset : offset + chunk_size])
+        for offset in range(0, len(plain), chunk_size)
+    ]
+    token = base64.b64encode(b"".join(chunks)).decode("ascii")
+    return {"encryptData": token}
 
 
 def _decrypt_encrypt_data(token: object) -> str:

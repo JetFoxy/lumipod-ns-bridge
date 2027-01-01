@@ -515,6 +515,94 @@ def test_daemon_loop_retries_startup_failure_before_polling(tmp_path):
     assert sleeps == [10, 10]
 
 
+def test_poll_logs_skipped_unparseable_records_summary(tmp_path, caplog):
+    from lumipod2ns import main as main_module
+
+    cfg = make_cfg(tmp_path)
+    state = BridgeState.load(cfg.state_path)
+    recent = format_utc(NOW_MS - 60_000)
+    data = {
+        "cgmRecords": [
+            {
+                "glucose": 120,
+                "glucoseIsValid": 1,
+                "appTime": recent,
+                "appTimeZone": "UTC",
+                "dstOffset": 0,
+                "frontRecordId": "good-cgm",
+            },
+            {
+                "glucose": 130,
+                "glucoseIsValid": 1,
+                "appTime": recent,
+                "appTimeZone": "Not/AZone",
+                "dstOffset": 0,
+                "frontRecordId": "bad-cgm",
+            },
+        ],
+        "eventRecords": [
+            {
+                "event": 259,
+                "eventTime": recent,
+                "eventTimeZone": "UTC",
+                "autoIncrementColumn": 1,
+                "carbohydrate": 20,
+            },
+            {
+                "event": 259,
+                "eventTime": recent,
+                "eventTimeZone": "Not/AZone",
+                "autoIncrementColumn": 2,
+                "carbohydrate": 15,
+            },
+        ],
+        "pumpRecords": [],
+    }
+    ns = FakeNs()
+
+    with caplog.at_level(logging.WARNING, logger="lumipod2ns.main"):
+        result = poll_once(cfg, state, FakeLumi(data), ns, now_ms=NOW_MS)
+
+    assert result["sgv"] == 1
+    assert [entry["identifier"] for entry in ns.entries] == ["lumipod-cgm-good-cgm"]
+    assert [t["identifier"] for t in ns.treatments] == ["lumipod-ev-1"]
+    messages = [record.getMessage() for record in caplog.records]
+    assert messages.count("skipped 2 unparseable vendor records") == 1
+
+
+def test_poll_does_not_log_skip_summary_when_nothing_skipped(tmp_path, caplog):
+    cfg = make_cfg(tmp_path)
+    state = BridgeState.load(cfg.state_path)
+    ns = FakeNs()
+
+    with caplog.at_level(logging.WARNING, logger="lumipod2ns.main"):
+        poll_once(cfg, state, FakeLumi(fixture_data()), ns, now_ms=NOW_MS)
+
+    assert not any(
+        "unparseable vendor records" in record.getMessage()
+        for record in caplog.records
+    )
+
+
+def test_load_state_passes_backfill_front_record_cap(tmp_path, monkeypatch):
+    from lumipod2ns import main as main_module
+
+    captured = {}
+
+    def fake_load(path, **kwargs):
+        captured["path"] = path
+        captured.update(kwargs)
+        return BridgeState()
+
+    monkeypatch.setattr(main_module.BridgeState, "load", staticmethod(fake_load))
+    cfg = make_cfg(tmp_path, backfill_days=14)
+
+    state = main_module._load_state(cfg)
+
+    assert isinstance(state, BridgeState)
+    assert captured == {"path": cfg.state_path, "front_record_cap": 10080}
+
+
 def test_startup_logs_detected_auth_mode(tmp_path, caplog):
     class AuthNs(FakeNs):
         def __init__(self, mode):

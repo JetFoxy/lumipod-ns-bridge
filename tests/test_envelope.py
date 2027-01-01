@@ -5,7 +5,8 @@ import pytest
 from Crypto.Cipher import PKCS1_v1_5
 from Crypto.PublicKey import RSA
 
-from lumipod2ns.envelope import EnvelopeError, decrypt_envelope
+import lumipod2ns.envelope as envelope_module
+from lumipod2ns.envelope import EnvelopeError, decrypt_envelope, encrypt_request
 from lumipod2ns.keys import RSA_PRIVATE_KEY_B64, RSA_PUBLIC_KEY_B64
 
 CHUNK_MAX = 117
@@ -133,6 +134,48 @@ def test_encrypted_true_decrypted_json_non_dict_raises():
 def test_plain_body_malformed_raises(body):
     with pytest.raises(EnvelopeError):
         decrypt_envelope(body, encrypted=False)
+
+
+def _patch_public_key(monkeypatch):
+    monkeypatch.setattr(
+        envelope_module, "_public_key", lambda: _load_private_key().public_key()
+    )
+
+
+def test_encrypt_request_round_trips_with_matching_key(monkeypatch):
+    _patch_public_key(monkeypatch)
+    original = {"username": "lumipod-user", "password": "placeholder-password"}
+
+    envelope = encrypt_request(original)
+
+    assert set(envelope) == {"encryptData"}
+    body = json.dumps(envelope).encode()
+    assert decrypt_envelope(body, encrypted=True) == original
+
+
+def test_encrypt_request_uses_vendor_public_key_single_block():
+    envelope = encrypt_request({"username": "u", "password": "p"})
+
+    assert set(envelope) == {"encryptData"}
+    raw = base64.b64decode(envelope["encryptData"])
+    assert len(raw) == 128
+
+
+def test_encrypt_request_chunks_body_over_117_bytes(monkeypatch):
+    _patch_public_key(monkeypatch)
+    original = {"note": "x" * 300}
+
+    envelope = encrypt_request(original)
+
+    raw = base64.b64decode(envelope["encryptData"])
+    assert len(raw) == 3 * 128
+    assert decrypt_envelope(json.dumps(envelope).encode(), encrypted=True) == original
+
+
+def test_encrypt_request_real_key_chunks_long_body():
+    raw = base64.b64decode(encrypt_request({"note": "x" * 300})["encryptData"])
+
+    assert len(raw) == 3 * 128
 
 
 def test_keys_importable():

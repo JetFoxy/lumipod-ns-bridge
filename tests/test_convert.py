@@ -499,7 +499,7 @@ def test_tbr_percent_no_pump_records_does_not_crash():
     assert "absolute" not in treatments[0]
 
 
-def test_tbr_111_cancel_closes_open_treatment_duration():
+def test_tbr_111_cancel_emits_separate_end_marker_and_keeps_declared_duration():
     events = [
         _tbr_event(
             2005,
@@ -512,10 +512,61 @@ def test_tbr_111_cancel_closes_open_treatment_duration():
     ]
     treatments = tbr_treatments(events, [])
 
-    assert len(treatments) == 1
-    assert treatments[0]["duration"] == 25.0
-    assert treatments[0]["date"] == 1798786800000
-    assert treatments[0]["identifier"] == "lumipod-ev-2005"
+    assert len(treatments) == 2
+    start, end = treatments
+    assert start["duration"] == 60.0
+    assert start["date"] == 1798786800000
+    assert start["identifier"] == "lumipod-ev-2005"
+    assert start["absolute"] == 1.0
+    assert "notes" not in start
+    assert end == {
+        "eventType": "Temp Basal",
+        "duration": 0,
+        "absolute": 0.0,
+        "date": 1798788300000,
+        "enteredBy": "lumipod-ns-bridge",
+        "identifier": "lumipod-ev-2006",
+        "notes": "temp basal cancelled",
+    }
+
+
+def test_tbr_111_cancel_hours_later_leaves_112_duration_unchanged():
+    events = [
+        _tbr_event(
+            2007,
+            "2027-01-01 10:00:00",
+            unit_or_extends=1,
+            rate=160.0,
+            duration_sec=3600,
+        ),
+        _tbr_event(2008, "2027-01-01 14:00:00", code=111),
+    ]
+    treatments = tbr_treatments(events, [])
+
+    assert len(treatments) == 2
+    assert treatments[0]["identifier"] == "lumipod-ev-2007"
+    assert treatments[0]["duration"] == 60.0
+    assert treatments[1]["identifier"] == "lumipod-ev-2008"
+    assert treatments[1]["duration"] == 0
+    assert treatments[1]["date"] == 1798801200000
+
+
+def test_tbr_percent_none_or_missing_rate_is_skipped():
+    for include_rate in (False, True):
+        event = {
+            "event": 112,
+            "eventTime": "2027-01-01 10:00:00",
+            "eventTimeZone": "Europe/Moscow",
+            "autoIncrementColumn": 7201,
+            "unitOrExtendsTime": 2,
+            "durationOrTotalExtends": 1800,
+        }
+        if include_rate:
+            event["bolusRateOrRawValue"] = None
+        warnings = []
+
+        assert tbr_treatments([event], [], warnings=warnings) == []
+        assert len(warnings) == 1
 
 
 def test_tbr_pump_pair_264704_264960():
@@ -689,6 +740,51 @@ def test_other_treatments_empty_input():
     assert other_treatments([]) == []
 
 
+def test_other_treatments_skips_missing_or_none_carb_and_bg():
+    events = [
+        {
+            "event": 259,
+            "eventTime": "2027-01-01 10:05:00",
+            "eventTimeZone": "Europe/Moscow",
+            "autoIncrementColumn": 7301,
+        },
+        {
+            "event": 259,
+            "eventTime": "2027-01-01 10:06:00",
+            "eventTimeZone": "Europe/Moscow",
+            "autoIncrementColumn": 7302,
+            "carbohydrate": None,
+        },
+        {
+            "event": 108,
+            "eventTime": "2027-01-01 10:07:00",
+            "eventTimeZone": "Europe/Moscow",
+            "autoIncrementColumn": 7303,
+        },
+        {
+            "event": 108,
+            "eventTime": "2027-01-01 10:08:00",
+            "eventTimeZone": "Europe/Moscow",
+            "autoIncrementColumn": 7304,
+            "bloodGlucose": None,
+        },
+        {
+            "event": 259,
+            "eventTime": "2027-01-01 10:09:00",
+            "eventTimeZone": "Europe/Moscow",
+            "autoIncrementColumn": 7305,
+            "carbohydrate": 18.0,
+        },
+    ]
+    warnings = []
+
+    treatments = other_treatments(events, warnings=warnings)
+
+    assert [t["identifier"] for t in treatments] == ["lumipod-ev-7305"]
+    assert treatments[0]["carbs"] == 18.0
+    assert len(warnings) == 4
+
+
 def _devicestatus_record(
     pump_id,
     record_time,
@@ -816,3 +912,176 @@ def test_devicestatus_suspended_when_head_event_is_265216():
 
 def test_devicestatus_empty_input_returns_none():
     assert devicestatus_doc([]) is None
+
+
+def test_sgv_entries_skips_unparseable_record_and_counts_warning():
+    records = [
+        {
+            "glucose": 120,
+            "glucoseIsValid": 1,
+            "appTime": "2027-01-01 10:00:00",
+            "appTimeZone": "Europe/Moscow",
+            "dstOffset": 0,
+            "frontRecordId": "good",
+        },
+        {
+            "glucose": 130,
+            "glucoseIsValid": 1,
+            "appTime": "2027-01-01 10:05:00",
+            "appTimeZone": "Not/AZone",
+            "dstOffset": 0,
+            "frontRecordId": "bad",
+        },
+    ]
+    warnings = []
+
+    entries = sgv_entries(records, warnings=warnings)
+
+    assert [entry["identifier"] for entry in entries] == ["lumipod-cgm-good"]
+    assert len(warnings) == 1
+
+
+def test_bolus_treatments_skips_unparseable_record_and_counts_warning():
+    events = [
+        {
+            "event": 513,
+            "eventTime": "2027-01-01 10:00:00",
+            "eventTimeZone": "Europe/Moscow",
+            "autoIncrementColumn": 7001,
+            "totalBolusOrBasalId": 2.0,
+            "durationOrTotalExtends": 0.0,
+            "unitOrExtendsTime": 0,
+        },
+        {
+            "event": 513,
+            "eventTime": "2027-01-01 10:05:00",
+            "eventTimeZone": "Not/AZone",
+            "autoIncrementColumn": 7002,
+            "totalBolusOrBasalId": 1.0,
+        },
+    ]
+    warnings = []
+
+    treatments = bolus_treatments(events, warnings=warnings)
+
+    assert [t["identifier"] for t in treatments] == ["lumipod-ev-7001"]
+    assert len(warnings) == 1
+
+
+def test_tbr_treatments_skips_unparseable_events_and_pump_records():
+    events = [
+        _tbr_event(
+            7101,
+            "2027-01-01 10:00:00",
+            unit_or_extends=1,
+            rate=160.0,
+            duration_sec=1800,
+        ),
+        {
+            "event": 112,
+            "eventTime": "2027-01-01 10:10:00",
+            "eventTimeZone": "Not/AZone",
+            "autoIncrementColumn": 7102,
+            "unitOrExtendsTime": 1,
+            "bolusRateOrRawValue": 160.0,
+            "durationOrTotalExtends": 1800,
+        },
+    ]
+    records = [
+        {
+            "pumpRecordId": "pump-bad-tz",
+            "recordTime": "2027-01-01 09:50:00",
+            "recordTimeZone": "Not/AZone",
+            "dstOffset": 0,
+            "basalRate": 160.0,
+        }
+    ]
+    warnings = []
+
+    treatments = tbr_treatments(events, records, warnings=warnings)
+
+    assert [t["identifier"] for t in treatments] == ["lumipod-ev-7101"]
+    assert len(warnings) == 2
+
+
+def test_integrated_bolus_skips_unparseable_pump_record():
+    records = [
+        {
+            "pumpRecordId": "pump-bad-tz",
+            "recordTime": "2027-01-01 14:00:00",
+            "recordTimeZone": "Not/AZone",
+            "dstOffset": 0,
+            "bolusRate": 160.0,
+            "event": 0,
+        },
+        {
+            "pumpRecordId": "pump-good-start",
+            "recordTime": "2027-01-01 14:00:00",
+            "recordTimeZone": "Europe/Moscow",
+            "dstOffset": 0,
+            "bolusRate": 160.0,
+            "event": 0,
+        },
+        {
+            "pumpRecordId": "pump-good-end",
+            "recordTime": "2027-01-01 14:30:00",
+            "recordTimeZone": "Europe/Moscow",
+            "dstOffset": 0,
+            "bolusRate": 0.0,
+            "event": 0,
+        },
+    ]
+    warnings = []
+
+    treatments = integrated_bolus_treatments(records, [], warnings=warnings)
+
+    assert [t["identifier"] for t in treatments] == [
+        "lumipod-bolus-pump-good-start"
+    ]
+    assert len(warnings) == 1
+
+
+def test_other_treatments_skips_unparseable_record_and_counts_warning():
+    events = [
+        {
+            "event": 259,
+            "eventTime": "2027-01-01 10:05:00",
+            "eventTimeZone": "Europe/Moscow",
+            "autoIncrementColumn": 7401,
+            "carbohydrate": 18.0,
+        },
+        {
+            "event": 259,
+            "eventTime": "2027-01-01 10:06:00",
+            "eventTimeZone": "Not/AZone",
+            "autoIncrementColumn": 7402,
+            "carbohydrate": 12.0,
+        },
+    ]
+    warnings = []
+
+    treatments = other_treatments(events, warnings=warnings)
+
+    assert [t["identifier"] for t in treatments] == ["lumipod-ev-7401"]
+    assert len(warnings) == 1
+
+
+def test_devicestatus_skips_unparseable_records():
+    warnings = []
+    records = [
+        _devicestatus_record("pump-good", "2027-01-01 10:00:00"),
+        {
+            **_devicestatus_record("pump-bad-tz", "2027-01-01 10:05:00"),
+            "recordTimeZone": "Not/AZone",
+        },
+        {
+            "pumpRecordId": "pump-missing-time",
+            "recordTimeZone": "Europe/Moscow",
+        },
+    ]
+
+    doc = devicestatus_doc(records, warnings=warnings)
+
+    assert doc["pump"]["battery"] == 80
+    assert doc["pump"]["clock"] == 1798786800000
+    assert len(warnings) == 2

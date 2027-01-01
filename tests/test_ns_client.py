@@ -292,6 +292,48 @@ def test_fetch_treatment_identifiers_non_list_raises_ns_error():
         client.fetch_treatment_identifiers()
 
 
+def test_post_entries_chunks_batches_of_250():
+    transport = FakeTransport(
+        [
+            _json_response({"status": "ok"}),
+            (200, {}, b"{}"),
+            (200, {}, b"{}"),
+            (200, {}, b"{}"),
+        ]
+    )
+    client = _make_client(transport)
+    client.detect_auth()
+    docs = [{"identifier": f"e{index}"} for index in range(600)]
+
+    client.post_entries(docs)
+
+    posts = [request for request in transport.requests if request["method"] == "POST"]
+    assert [len(request["json_body"]) for request in posts] == [250, 250, 100]
+    assert all(request["url"] == NS_URL + "/api/v1/entries" for request in posts)
+    assert [doc for request in posts for doc in request["json_body"]] == docs
+
+
+def test_post_entries_raises_on_first_failing_batch():
+    transport = FakeTransport(
+        [
+            _json_response({"status": "ok"}),
+            (200, {}, b"{}"),
+            (500, {}, b"boom"),
+            (200, {}, b"{}"),
+        ]
+    )
+    client = _make_client(transport)
+    client.detect_auth()
+    docs = [{"identifier": f"e{index}"} for index in range(600)]
+
+    with pytest.raises(NsError):
+        client.post_entries(docs)
+
+    posts = [request for request in transport.requests if request["method"] == "POST"]
+    assert len(posts) == 2
+    assert len(transport.responses) == 1
+
+
 def test_empty_batches_make_no_http_requests():
     transport = FakeTransport([_json_response({"status": "ok"})])
     client = _make_client(transport)

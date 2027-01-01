@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import tempfile
 import time
@@ -9,7 +10,15 @@ from pathlib import Path
 from typing import Iterable, Iterator
 
 MAX_SEEN_TREATMENT_IDS = 5000
-MAX_SEEN_FRONT_RECORD_IDS = 2000
+DEFAULT_FRONT_RECORD_CAP = 10000
+_MIN_FRONT_RECORD_CAP = 2000
+_FRONT_RECORDS_PER_DAY = 720
+
+logger = logging.getLogger(__name__)
+
+
+def front_record_cap(backfill_days: int) -> int:
+    return max(_MIN_FRONT_RECORD_CAP, int(backfill_days) * _FRONT_RECORDS_PER_DAY)
 
 
 def _now_ms() -> int:
@@ -90,41 +99,64 @@ class BridgeState:
         seen_front_record_ids: Iterable[str] | None = None,
         first_run_epoch_ms: int = 0,
         token: str | None = None,
+        front_record_cap: int = DEFAULT_FRONT_RECORD_CAP,
     ) -> None:
         treatment_ids = () if seen_treatment_ids is None else seen_treatment_ids
         self.seen_treatment_ids: set[str] = _OrderedIdSet(
             treatment_ids, MAX_SEEN_TREATMENT_IDS
         )
+        self._front_record_cap = max(1, int(front_record_cap))
         front_ids = (
             [] if seen_front_record_ids is None else list(seen_front_record_ids)
         )
-        if len(front_ids) > MAX_SEEN_FRONT_RECORD_IDS:
-            front_ids = front_ids[-MAX_SEEN_FRONT_RECORD_IDS:]
+        if len(front_ids) > self._front_record_cap:
+            front_ids = front_ids[-self._front_record_cap :]
         self.seen_front_record_ids: list[str] = front_ids
         self.first_run_epoch_ms = int(first_run_epoch_ms)
         self.token = token
         self._fresh = self.first_run_epoch_ms <= 0
 
     @classmethod
-    def load(cls, path: str, now_ms: int | None = None) -> "BridgeState":
+    def _fresh_state(
+        cls, now_ms: int | None, front_record_cap: int
+    ) -> "BridgeState":
+        state = cls(
+            first_run_epoch_ms=now_ms if now_ms is not None else _now_ms(),
+            front_record_cap=front_record_cap,
+        )
+        state._fresh = True
+        return state
+
+    @classmethod
+    def load(
+        cls,
+        path: str,
+        now_ms: int | None = None,
+        front_record_cap: int = DEFAULT_FRONT_RECORD_CAP,
+    ) -> "BridgeState":
         try:
             text = Path(path).read_text(encoding="utf-8")
         except FileNotFoundError:
+            return cls._fresh_state(now_ms, front_record_cap)
+        try:
+            data = json.loads(text)
+            if not isinstance(data, dict):
+                raise ValueError("state file must contain a JSON object")
+            first_run = int(data.get("first_run_epoch_ms") or 0)
+            if first_run <= 0:
+                first_run = now_ms if now_ms is not None else _now_ms()
             state = cls(
-                first_run_epoch_ms=now_ms if now_ms is not None else _now_ms()
+                seen_treatment_ids=data.get("seen_treatment_ids") or (),
+                seen_front_record_ids=data.get("seen_front_record_ids") or (),
+                first_run_epoch_ms=first_run,
+                token=data.get("token"),
+                front_record_cap=front_record_cap,
             )
-            state._fresh = True
-            return state
-        data = json.loads(text)
-        first_run = int(data.get("first_run_epoch_ms") or 0)
-        if first_run <= 0:
-            first_run = now_ms if now_ms is not None else _now_ms()
-        state = cls(
-            seen_treatment_ids=data.get("seen_treatment_ids") or (),
-            seen_front_record_ids=data.get("seen_front_record_ids") or (),
-            first_run_epoch_ms=first_run,
-            token=data.get("token"),
-        )
+        except (json.JSONDecodeError, ValueError, TypeError) as exc:
+            logger.warning(
+                "state file %s is corrupt (%s); starting fresh", path, exc
+            )
+            return cls._fresh_state(now_ms, front_record_cap)
         state._fresh = False
         return state
 
@@ -148,8 +180,8 @@ class BridgeState:
             self.seen_treatment_ids = _OrderedIdSet(
                 ordered, MAX_SEEN_TREATMENT_IDS
             )
-        if len(self.seen_front_record_ids) > MAX_SEEN_FRONT_RECORD_IDS:
-            del self.seen_front_record_ids[:-MAX_SEEN_FRONT_RECORD_IDS]
+        if len(self.seen_front_record_ids) > self._front_record_cap:
+            del self.seen_front_record_ids[: -self._front_record_cap]
         return ordered
 
     def save(self, path: str) -> None:

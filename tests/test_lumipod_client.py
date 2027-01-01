@@ -7,7 +7,9 @@ import pytest
 from Crypto.Cipher import PKCS1_v1_5
 from Crypto.PublicKey import RSA
 
+import lumipod2ns.envelope as envelope_module
 from conftest import FakeTransport
+from lumipod2ns.envelope import decrypt_envelope
 from lumipod2ns.keys import RSA_PRIVATE_KEY_B64
 from lumipod2ns.lumipod_client import (
     LumipodApiError,
@@ -47,8 +49,18 @@ def _make_client(transport):
     )
 
 
+def _patch_public_key(monkeypatch):
+    key = RSA.import_key(base64.b64decode("".join(RSA_PRIVATE_KEY_B64.split())))
+    monkeypatch.setattr(envelope_module, "_public_key", lambda: key.public_key())
+
+
+def _decrypt_request_body(body):
+    return decrypt_envelope(json.dumps(body).encode(), encrypted=True)
+
+
 def test_login_posts_credentials_and_stores_token(monkeypatch):
     monkeypatch.setenv("TZ", "Europe/Moscow")
+    _patch_public_key(monkeypatch)
     transport = FakeTransport(
         [
             _json_response(
@@ -68,10 +80,29 @@ def test_login_posts_credentials_and_stores_token(monkeypatch):
     request = transport.requests[0]
     assert request["method"] == "POST"
     assert request["url"] == LOGIN_URL
-    assert request["json_body"] == {
+    assert set(request["json_body"]) == {"encryptData"}
+    assert _decrypt_request_body(request["json_body"]) == {
         "username": "lumipod-user",
         "password": "placeholder-password",
     }
+
+
+def test_login_encrypts_long_credentials_into_multiple_blocks(monkeypatch):
+    monkeypatch.setenv("TZ", "Europe/Moscow")
+    transport = FakeTransport(
+        [_json_response({"code": 200, "data": {"token": "tok-1"}})]
+    )
+    client = LumipodClient(
+        "lumipod-user", "p" * 200, base_url=BASE_URL, transport=transport
+    )
+
+    client.login()
+
+    body = transport.requests[0]["json_body"]
+    assert set(body) == {"encryptData"}
+    raw = base64.b64decode(body["encryptData"])
+    assert len(raw) % 128 == 0
+    assert len(raw) > 128
 
 
 @pytest.mark.parametrize("code", [0, 200])
@@ -161,6 +192,7 @@ def test_get_pump_cgm_data_decrypts_encrypted_envelope(monkeypatch):
 @pytest.mark.parametrize("expiry_code", [800, 806])
 def test_session_expiry_relogins_once_and_retries(monkeypatch, expiry_code):
     monkeypatch.setenv("TZ", "Europe/Moscow")
+    _patch_public_key(monkeypatch)
     data = {"cgmRecords": [], "eventRecords": [], "pumpRecords": []}
     transport = FakeTransport(
         [
@@ -182,7 +214,8 @@ def test_session_expiry_relogins_once_and_retries(monkeypatch, expiry_code):
         LOGIN_URL,
         DATA_URL,
     ]
-    assert transport.requests[2]["json_body"] == {
+    assert set(transport.requests[2]["json_body"]) == {"encryptData"}
+    assert _decrypt_request_body(transport.requests[2]["json_body"]) == {
         "username": "lumipod-user",
         "password": "placeholder-password",
     }
