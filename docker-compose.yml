@@ -1,0 +1,10 @@
+services:
+  lumipod-ns-bridge:
+    build: .
+    restart: unless-stopped
+    env_file:
+      - lumipod.env
+    environment:
+      TZ: ${TZ:-Europe/Moscow}
+    volumes:
+      - ./lumipod-data:/data

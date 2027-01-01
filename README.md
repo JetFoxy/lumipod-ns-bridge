@@ -88,6 +88,20 @@ Adjust `User`, `Group`, `WorkingDirectory`, and paths in `lumipod-ns-bridge.serv
 
 ## Docker
 
+### Docker Compose
+
+```sh
+mkdir -p lumipod-data && sudo chown 1000:1000 lumipod-data
+cp lumipod.env.example lumipod.env
+$EDITOR lumipod.env
+docker compose up -d --build
+docker compose logs -f
+```
+
+`lumipod.env` and `lumipod-data/` are git-ignored. The container runs as the non-root user `lumipod` (uid/gid 1000), so the host directory bind-mounted at `/data` must be writable by uid 1000 (the `chown` above). The state file defaults to `/data/state.json` inside the container via `ENV LUMIPOD2NS_STATE_PATH=/data/state.json`, so it persists on the mounted volume across restarts and recreations. `TZ` defaults to `Europe/Moscow` and can be overridden from the host environment (`TZ=... docker compose up -d`).
+
+### Plain `docker run`
+
 ```sh
 docker build -t lumipod-ns-bridge .
 docker run -d --name lumipod-ns-bridge --restart unless-stopped \
@@ -96,23 +110,23 @@ docker run -d --name lumipod-ns-bridge --restart unless-stopped \
   -e LUMIPOD2NS_LUMIPOD_PASSWORD='<password>' \
   -e LUMIPOD2NS_NS_URL='https://<your-nightscout>' \
   -e LUMIPOD2NS_NS_SECRET='<api-secret>' \
-  -e LUMIPOD2NS_STATE_PATH=/data/state.json \
-  -v "$PWD/data:/data" \
+  -v "$PWD/lumipod-data:/data" \
   lumipod-ns-bridge
 ```
+
+No `LUMIPOD2NS_STATE_PATH` override is needed: the image sets it to `/data/state.json`, so mounting a volume at `/data` is enough to persist seen-state. Make the host directory writable by uid 1000 first (`sudo chown 1000:1000 lumipod-data`).
 
 Or mount a config file read-only and pass `--config`:
 
 ```sh
 docker run -d --name lumipod-ns-bridge --restart unless-stopped \
   -e TZ=Europe/Moscow \
-  -e LUMIPOD2NS_STATE_PATH=/data/state.json \
   -v "$PWD/config.toml:/config/config.toml:ro" \
-  -v "$PWD/data:/data" \
+  -v "$PWD/lumipod-data:/data" \
   lumipod-ns-bridge python -m lumipod2ns.main --config /config/config.toml
 ```
 
-The image is based on `python:3.12-slim`, installs the `tzdata` zone database plus `requests` and `pycryptodome`, copies `src/` and `pyproject.toml`, sets `TZ=Europe/Moscow` (resolvable thanks to `tzdata`), and starts the daemon by default. Keep `/data` (or whatever directory holds `state_path`) on a persistent volume so seen-state survives restarts.
+The image is based on `python:3.12-slim`, installs the `tzdata` zone database plus `requests` and `pycryptodome`, copies `src/` and `pyproject.toml`, sets `TZ=Europe/Moscow` (resolvable thanks to `tzdata`) and `LUMIPOD2NS_STATE_PATH=/data/state.json`, creates `/data` owned by the non-root runtime user `lumipod` (uid 1000), switches to that user with `USER lumipod`, and starts the daemon by default. Keep `/data` (or whatever directory holds `state_path`) on a persistent volume so seen-state survives restarts.
 
 ## Troubleshooting
 
